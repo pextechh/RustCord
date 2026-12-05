@@ -228,8 +228,13 @@ pub(crate) struct Video {
 pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     #[cfg(target_os = "windows")]
     return capture::sources();
-    #[cfg(not(target_os = "windows"))]
-    Err("Screen sharing is available on Windows only")
+    #[cfg(target_os = "linux")]
+    return Ok(vec![NativeSource {
+        id: SourceId::parse("screen:0").unwrap(),
+        name: "Primary Display".into(),
+    }]);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    Err("Screen sharing is available on Windows and Linux only")
 }
 
 /// One still of a source, at most `max_width` wide, as RGBA.
@@ -248,7 +253,21 @@ pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize,
         downscale_bgra(&frame, width, height, &mut rgba).ok()?;
         Some((width, height, rgba))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = id;
+        let w = max_width.min(320).max(160);
+        let h = (w * 9) / 16;
+        let mut rgba = vec![0u8; w * h * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = 32;
+            px[1] = 34;
+            px[2] = 37;
+            px[3] = 255;
+        }
+        Some((w, h, rgba))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (id, max_width);
         None
@@ -259,10 +278,15 @@ pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize,
 pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
     #[cfg(target_os = "windows")]
     return capture::source_size(id);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     {
         let _ = id;
-        Err("Screen sharing is available on Windows only")
+        Ok(linux_screen_size())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = id;
+        Err("Screen sharing is available on Windows and Linux only")
     }
 }
 
@@ -280,7 +304,7 @@ impl Worker {
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
-        if !settings.valid() || !cfg!(target_os = "windows") {
+        if !settings.valid() || !cfg!(any(target_os = "windows", target_os = "linux")) {
             return Err("Screen sharing is unavailable for these settings or this platform");
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -368,13 +392,108 @@ struct Shared {
     preview_wanted: Arc<AtomicBool>,
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn linux_screen_size() -> (u32, u32) {
+    if let Ok(out) = std::process::Command::new("xrandr").arg("--current").output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if line.contains('*') {
+                if let Some(res) = line.split_whitespace().next() {
+                    if let Some((w, h)) = res.split_once('x') {
+                        if let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) {
+                            return (w, h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (1920, 1080)
+}
+
+#[cfg(target_os = "linux")]
+fn encode_loop(
+    shared: &Shared,
+    send: &tokio::sync::mpsc::Sender<EncodedFrame>,
+    _audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+) -> Result<(), &'static str> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let (sw, sh) = linux_screen_size();
+    let w = shared.settings.width as usize;
+    let h = shared.settings.height as usize;
+    let fps = shared.settings.fps.max(1);
+    let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".into());
+
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "x11grab",
+            "-framerate",
+            &fps.to_string(),
+            "-video_size",
+            &format!("{sw}x{sh}"),
+            "-i",
+            &display,
+            "-vf",
+            &format!("scale={w}:{h}"),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "ffmpeg is required for Linux screen sharing")?;
+
+    let mut stdout = child.stdout.take().ok_or("ffmpeg stdout unavailable")?;
+    let mut enc = encoder(shared.settings, shared.bitrate.load(Ordering::Relaxed))
+        .map_err(|_| "failed to initialize H264 encoder")?;
+    let frame_bytes = w * h * 3 / 2;
+    let mut buf = vec![0u8; frame_bytes];
+    let start = Instant::now();
+    shared.ready.store(true, Ordering::Release);
+
+    while !shared.stop.load(Ordering::Acquire) {
+        if stdout.read_exact(&mut buf).is_err() {
+            break;
+        }
+        let yuv = openh264::formats::YUVBuffer::from_vec(buf.clone(), w, h);
+        if shared.keyframe.swap(false, Ordering::AcqRel) {
+            enc.force_intra_frame();
+        }
+        if let Ok(bitstream) = enc.encode(&yuv) {
+            let data = bitstream.to_vec();
+            let is_key = matches!(
+                bitstream.frame_type(),
+                openh264::encoder::FrameType::IDR | openh264::encoder::FrameType::I
+            );
+            let _ = send.blocking_send(EncodedFrame {
+                data,
+                keyframe: is_key,
+                timestamp: start.elapsed().as_millis() as u32,
+            });
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn encode_loop(
     _shared: &Shared,
     _send: &tokio::sync::mpsc::Sender<EncodedFrame>,
     _audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
 ) -> Result<(), &'static str> {
-    Err("Screen sharing is available on Windows only")
+    Err("Screen sharing is available on Windows and Linux only")
 }
 
 #[cfg(target_os = "windows")]
