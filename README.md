@@ -45,3 +45,6 @@ cargo test -p rustcord --bin rustcord
 ---
 
 > **Uyarı:** RustCord resmî bir Discord istemcisi değildir ve Discord Inc. tarafından onaylanmamıştır. Üçüncü taraf istemci kullanımı Discord Hizmet Şartları'na aykırı olabilir; sorumluluk kullanıcıya aittir.
+Project Phoenix Projesi ile Bağlantılı Değildir 
+
+### (c) Pasha Network LLC. 2025-2026, All Rights Reserved.
