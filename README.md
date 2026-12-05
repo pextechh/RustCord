@@ -2,6 +2,8 @@
 
 **Yapımcı:** Pasha Bey (Pasha Bey Grupu PeX)
 
+Ekran Paylaşımı Özelliği Şuanda Çalışmamakta. En Kısa Sürede Düzeltilecek
+
 RustCord, Rust ve `egui` kullanılarak geliştirilmiş, Electron veya web tarayıcı motoru içermeyen, ultra hızlı ve yerel (native) bir Discord masaüstü istemcisidir.
 
 ---
