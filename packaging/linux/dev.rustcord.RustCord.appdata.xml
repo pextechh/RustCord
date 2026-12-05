@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.rustcord.RustCord</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>RustCord</name>
+  <summary>A lightweight, native Discord client</summary>
+  <developer>
+    <name>Pasha Bey Grupu PeX</name>
+  </developer>
+  <project_license>PolyForm-Noncommercial-1.0.0</project_license>
+  <description>
+    <p>RustCord is a native Discord client written in Rust with egui. No Electron, no web runtime.</p>
+  </description>
+  <url type="homepage">https://github.com/VRonGitHub/RustCord</url>
+  <launchable type="desktop-id">dev.rustcord.RustCord.desktop</launchable>
+  <provides>
+    <binary>rustcord</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>InstantMessaging</category>
+    <category>Chat</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>
